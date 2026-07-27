@@ -143,9 +143,7 @@ class BulkSplitNotifier extends Notifier<BulkSplitState> {
     final engine = SplitEngine(
         ref.read(vendoServiceProvider), ref.read(dbApiServiceProvider));
     final reisende = settings.searchParty.toReisendeJson();
-    final primaryTraveler = settings.searchParty.travelers
-        .firstWhere((t) => t.typ.isPerson,
-            orElse: () => const Traveler(typ: TravelerType.erwachsener));
+    final primaryTraveler = settings.searchParty.primaryTraveler;
     final travellers = DbApiService.createTravellerPayload(
       bahnCard: primaryTraveler.bahnCard,
       weitere: primaryTraveler.weitere,
@@ -204,7 +202,7 @@ class BulkSplitNotifier extends Notifier<BulkSplitState> {
           reisende: reisende,
           travellers: travellers,
           deutschlandTicket: settings.hasDeutschlandTicket,
-          firstClass: settings.bahnCard.isFirstClass,
+          firstClass: settings.searchParty.firstClass,
           apiDelayMs: settings.apiDelayMs,
           isCancelled: () => myGen != _gen,
         );

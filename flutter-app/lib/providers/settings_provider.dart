@@ -169,19 +169,22 @@ class SettingsNotifier extends Notifier<AppSettings> {
     await prefs.setBool('partyCustomized', state.partyCustomized);
   }
 
+  /// Maps each person-traveler through [update], leaving non-person travelers
+  /// (bikes, dogs) unchanged.  Avoids repeating the same filter+map pattern
+  /// in every setter that touches traveler attributes.
+  List<Traveler> _mapPersonTravelers(Traveler Function(Traveler t) update) =>
+      state.searchParty.travelers.map((t) => t.typ.isPerson ? update(t) : t).toList();
+
   void setBahnCard(BahnCardType card) {
     final cardReduction = Reduction.byKey(card.vendoErmaessigung);
-    final travelers = state.searchParty.travelers.map((t) {
-      if (t.typ.isPerson) {
-        return t.copyWith(bahnCard: cardReduction);
-      }
-      return t;
-    }).toList();
+    final travelers = _mapPersonTravelers((t) => t.copyWith(bahnCard: cardReduction));
 
     state = state.copyWith(
       bahnCard: card,
       searchParty: state.searchParty.copyWith(
-        firstClass: card.isFirstClass,
+        // Only reseed the class when the party is still the default — a
+        // customised party keeps its own firstClass choice (#43 / CodeRabbit).
+        firstClass: state.partyCustomized ? null : card.isFirstClass,
         travelers: travelers,
       ),
     );
@@ -197,12 +200,7 @@ class SettingsNotifier extends Notifier<AppSettings> {
   }
 
   void setWeitereReduction(Reduction reduction) {
-    final travelers = state.searchParty.travelers.map((t) {
-      if (t.typ.isPerson) {
-        return t.copyWith(weitere: reduction);
-      }
-      return t;
-    }).toList();
+    final travelers = _mapPersonTravelers((t) => t.copyWith(weitere: reduction));
 
     state = state.copyWith(
       searchParty: state.searchParty.copyWith(travelers: travelers),

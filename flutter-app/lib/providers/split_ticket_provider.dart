@@ -19,6 +19,13 @@ class SplitTicketState {
   /// start so the screen can show "Reisdorf → Kaltenkirchen" the moment it
   /// opens, before any price query has returned.
   final String? routeLabel;
+  /// The intermediate stops used for this analysis (preserved so a
+  /// party-change rerun can replay without re-resolving the link).
+  final List<Map<String, dynamic>> stops;
+  /// ISO-8601 date string for this analysis (same replay purpose).
+  final String date;
+  /// Direct price used as the comparison baseline for this analysis.
+  final double directPrice;
 
   const SplitTicketState({
     this.isLoading = false,
@@ -28,6 +35,9 @@ class SplitTicketState {
     this.error,
     this.logs = const [],
     this.routeLabel,
+    this.stops = const [],
+    this.date = '',
+    this.directPrice = 0,
   });
 
   SplitTicketState copyWith({
@@ -38,6 +48,9 @@ class SplitTicketState {
     String? error,
     List<String>? logs,
     String? routeLabel,
+    List<Map<String, dynamic>>? stops,
+    String? date,
+    double? directPrice,
   }) {
     return SplitTicketState(
       isLoading: isLoading ?? this.isLoading,
@@ -47,6 +60,9 @@ class SplitTicketState {
       error: error,
       logs: logs ?? this.logs,
       routeLabel: routeLabel ?? this.routeLabel,
+      stops: stops ?? this.stops,
+      date: date ?? this.date,
+      directPrice: directPrice ?? this.directPrice,
     );
   }
 }
@@ -118,9 +134,7 @@ class SplitTicketNotifier extends Notifier<SplitTicketState> {
     final vendo = ref.read(vendoServiceProvider);
     // Derive the fallback (DB web API) payload from the actual search party so
     // Halbtax / Vorteilscard / SBA are not silently dropped when Vendo fails.
-    final primaryTraveler = settings.searchParty.travelers
-        .firstWhere((t) => t.typ.isPerson,
-            orElse: () => const Traveler(typ: TravelerType.erwachsener));
+    final primaryTraveler = settings.searchParty.primaryTraveler;
     final travellers = DbApiService.createTravellerPayload(
       bahnCard: primaryTraveler.bahnCard,
       weitere: primaryTraveler.weitere,
@@ -141,6 +155,9 @@ class SplitTicketNotifier extends Notifier<SplitTicketState> {
     state = SplitTicketState(
       isLoading: true,
       routeLabel: initialRouteLabel,
+      stops: stops,
+      date: date,
+      directPrice: directPrice,
       progress: SplitTicketProgress(
         totalCombinations: totalCombinations,
         processedCombinations: 0,

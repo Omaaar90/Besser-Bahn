@@ -394,9 +394,7 @@ class _SplitTicketScreenState extends ConsumerState<SplitTicketScreen> {
   Widget _buildAssumptions(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final s = ref.watch(settingsProvider);
-    final primaryTraveler = s.searchParty.travelers
-        .firstWhere((t) => t.typ.isPerson,
-            orElse: () => const Traveler(typ: TravelerType.erwachsener));
+    final primaryTraveler = s.searchParty.primaryTraveler;
     final hasBC = primaryTraveler.bahnCard != Reduction.none;
     final hasWeitere = primaryTraveler.weitere != Reduction.none;
     final hasSba = primaryTraveler.sba != SbaOption.none;
@@ -426,10 +424,15 @@ class _SplitTicketScreenState extends ConsumerState<SplitTicketScreen> {
                   label: const Text('Ändern', style: TextStyle(fontSize: 12)),
                   onPressed: () async {
                     final newParty = await showReisendeSheet(context, s.searchParty);
+                    if (!mounted) return;    // guard: widget may have been disposed
                     if (newParty == null) return;
                     ref.read(settingsProvider.notifier).setSearchParty(newParty);
 
-                    // Re-run the active analysis with the updated party
+                    // Re-run the active analysis with the updated party.
+                    // journey-based flow: derive inputs from the Journey object.
+                    // pasted-link flow (journey == null): fall back to the
+                    // existing result's metadata so the rerun still fires.
+                    final currentState = ref.read(splitTicketProvider);
                     if (journey != null) {
                       final stops = splitStopsFromJourney(journey!);
                       final dep = journey!.plannedDeparture ?? journey!.departure;
@@ -439,6 +442,14 @@ class _SplitTicketScreenState extends ConsumerState<SplitTicketScreen> {
                         date: date,
                         directPrice: journey!.price?.amount ?? 0,
                         routeLabel: '${journey!.origin?.name ?? ''} → ${journey!.destination?.name ?? ''}',
+                        jobKey: 'rerun:${DateTime.now().millisecondsSinceEpoch}',
+                      );
+                    } else if (currentState.stops.isNotEmpty) {
+                      ref.read(splitTicketProvider.notifier).analyze(
+                        stops: currentState.stops,
+                        date: currentState.date,
+                        directPrice: currentState.directPrice,
+                        routeLabel: currentState.routeLabel,
                         jobKey: 'rerun:${DateTime.now().millisecondsSinceEpoch}',
                       );
                     }

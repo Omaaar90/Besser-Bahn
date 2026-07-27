@@ -227,6 +227,13 @@ class SearchParty {
   bool get hasBike => travelers.any((t) => t.typ.isBike);
   bool get hasDog => travelers.any((t) => t.typ.isDog);
 
+  /// The first person traveler in the party, falling back to a plain adult.
+  /// Use this instead of duplicating `.firstWhere((t) => t.typ.isPerson, …)`.
+  Traveler get primaryTraveler => travelers.firstWhere(
+        (t) => t.typ.isPerson,
+        orElse: () => const Traveler(typ: TravelerType.erwachsener),
+      );
+
   List<Map<String, dynamic>> toReisendeJson() =>
       travelers.map((t) => t.toVendoJson()).toList();
 

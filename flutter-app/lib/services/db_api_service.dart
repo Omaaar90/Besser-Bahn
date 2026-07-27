@@ -131,41 +131,31 @@ class DbApiService {
   }) {
     final ermaessigungen = <Map<String, dynamic>>[];
 
+    // Local helper: splits a vendoKey string into the art/klasse map entry.
+    void addEntry(String vendoKey) {
+      final parts = vendoKey.split(' ');
+      ermaessigungen.add({
+        'art': parts[0],
+        'klasse': parts.length > 1 ? parts[1] : 'KLASSENLOS',
+      });
+    }
+
     final card = bahnCard is BahnCardType
         ? Reduction.byKey(bahnCard.vendoErmaessigung)
         : (bahnCard is Reduction ? bahnCard : Reduction.none);
 
     // BahnCard (primary DB card)
     if (card != Reduction.none) {
-      final parts = card.vendoKey.split(' ');
-      ermaessigungen.add({
-        'art': parts[0],
-        'klasse': parts.length > 1 ? parts[1] : 'KLASSENLOS',
-      });
+      addEntry(card.vendoKey);
     } else {
-      ermaessigungen.add({
-        'art': 'KEINE_ERMAESSIGUNG',
-        'klasse': 'KLASSENLOS',
-      });
+      ermaessigungen.add({'art': 'KEINE_ERMAESSIGUNG', 'klasse': 'KLASSENLOS'});
     }
 
     // Weitere Ermäßigungen (foreign railcards: Halbtax, Vorteilscard, NL-40, …)
-    if (weitere != Reduction.none) {
-      final parts = weitere.vendoKey.split(' ');
-      ermaessigungen.add({
-        'art': parts[0],
-        'klasse': parts.length > 1 ? parts[1] : 'KLASSENLOS',
-      });
-    }
+    if (weitere != Reduction.none) addEntry(weitere.vendoKey);
 
     // Schwerbehindertenausweis
-    if (sba != SbaOption.none) {
-      final parts = sba.vendoKey.split(' ');
-      ermaessigungen.add({
-        'art': parts[0],
-        'klasse': parts.length > 1 ? parts[1] : 'KLASSENLOS',
-      });
-    }
+    if (sba != SbaOption.none) addEntry(sba.vendoKey);
 
     return [
       {
