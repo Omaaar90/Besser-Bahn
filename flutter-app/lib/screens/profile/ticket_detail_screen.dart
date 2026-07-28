@@ -1,18 +1,23 @@
+import 'dart:io' show File;
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, TargetPlatform, Factory;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart'
     show AndroidWebViewController;
 
+import '../../models/db_invoice.dart';
 import '../../models/db_ticket.dart';
 import '../../models/journey.dart';
 import '../../providers/account_provider.dart';
 import '../../providers/service_providers.dart';
 import '../connection_search/connection_detail_screen.dart';
+import '../journeys/widgets/invoice_confirmation_dialog.dart';
 import 'widgets/bahncard_view.dart' show openFirstBahnCardControl;
 
 /// Entry point for a booked ticket from the Reisen tab. Loads the ticket,
@@ -124,12 +129,22 @@ class TicketViewScreen extends ConsumerWidget {
           // inspection. The action is always visible when signed in so the
           // user never has to hunt for it; the tap path handles loading /
           // empty / error states with explicit snackbars.
-          if (loggedIn)
+          if (loggedIn) ...[
+            IconButton(
+              icon: const Icon(Icons.receipt_long_outlined),
+              tooltip: 'Fahrkarten-Beleg (PDF)',
+              onPressed: () => _downloadInvoice(
+                context,
+                ref,
+                ticketRef.auftragsnummer,
+              ),
+            ),
             IconButton(
               icon: const Icon(Icons.credit_card),
               tooltip: 'BahnCard · Kontrolle',
               onPressed: () => openFirstBahnCardControl(context, ref),
             ),
+          ],
           if (reservations.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.event_seat_outlined),
@@ -180,6 +195,76 @@ class TicketViewScreen extends ConsumerWidget {
         ),
       ],
     );
+  }
+
+  Future<void> _downloadInvoice(
+    BuildContext context,
+    WidgetRef ref,
+    String auftragsnummer,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('Lade Fahrkarten-Beleg…'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+
+    final service = ref.read(dbAccountServiceProvider);
+    
+    // Debug
+    service.debugInvoiceList();
+
+    var result = await service.fetchInvoice(auftragsnummer);
+
+    if (result.requiresConfirmation) {
+      if (!context.mounted) return;
+      messenger.hideCurrentSnackBar();
+      final address = await InvoiceConfirmationDialog.show(
+        context,
+        initialAddress: result.prefilledAddress,
+      );
+      if (address == null) return; // User cancelled
+      
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Erstelle Fahrkarten-Beleg…'),
+          duration: Duration(seconds: 3),
+        ),
+      );
+
+      result = await service.issueInvoice(
+        auftragsnummer: auftragsnummer,
+        address: address,
+      );
+      messenger.hideCurrentSnackBar();
+    }
+
+    if (result.isSuccess && result.pdfBytes != null) {
+      try {
+        final dir = await getTemporaryDirectory();
+        final file = File('${dir.path}/Rechnung_$auftragsnummer.pdf');
+        await file.writeAsBytes(result.pdfBytes!);
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(file.path, mimeType: 'application/pdf')],
+            subject: 'Fahrkarten-Beleg $auftragsnummer',
+          ),
+        );
+      } catch (e) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Fehler beim Speichern der PDF: $e')),
+        );
+      }
+    } else {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            result.errorMessage ?? 'Fahrkarten-Beleg konnte nicht geladen werden.',
+          ),
+        ),
+      );
+    }
   }
 
   void _showReservations(

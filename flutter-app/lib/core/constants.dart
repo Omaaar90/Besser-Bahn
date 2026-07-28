@@ -132,7 +132,12 @@ class DbAccountConstants {
   /// GET /mob/kundenkontingente.
   static const kundenkontingenteMedia =
       'application/x.db.vendo.mob.kundenkontingente.v1+json';
+
+  /// Ticket invoice PDF / Rechnungsausstellung (GET/POST /mob/rechnungen/auftrag/{id}).
+  static const rechnungMedia =
+      'application/x.db.vendo.mob.rechnung.v1+json';
 }
+
 
 class AppConstants {
   AppConstants._();

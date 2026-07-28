@@ -1264,6 +1264,15 @@ final ticketProvider = FutureProvider.family<DbTicket, String>((
         AppLog.log('ticket($key) bg refresh failed: $e', tag: 'db-account');
       }
     });
+    // DEBUG: log raw JSON keys for all tickets to find invoice status field
+    final reise = cached['reise'] as Map<String, dynamic>? ?? {};
+    final std = reise['standardInfos'] as Map<String, dynamic>? ?? {};
+    final info = reise['reiseInfos'] as Map<String, dynamic>? ?? {};
+    AppLog.log(
+      'RAW-TICKET $key std=${std.keys.toList()} info=${info.keys.toList()} '
+      'std-values=${std.entries.where((e) => e.value is! Map && e.value is! List).map((e) => "${e.key}:${e.value}").toList()}',
+      tag: 'db-invoice-debug',
+    );
     return DbTicket.fromJson(cached);
   }
   final parts = key.split('/');

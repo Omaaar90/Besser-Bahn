@@ -14,6 +14,7 @@ import '../core/app_log.dart';
 import '../core/constants.dart';
 import '../core/request_coalescer.dart';
 import '../models/db_account.dart';
+import '../models/db_invoice.dart';
 import '../models/db_ticket.dart';
 import 'oauth_browser.dart';
 
@@ -751,6 +752,10 @@ class DbAccountService {
           res = await _client
               .post(uri, headers: headers, body: body)
               .timeout(_timeout);
+        case 'PUT':
+          res = await _client
+              .put(uri, headers: headers, body: body)
+              .timeout(_timeout);
         case 'DELETE':
           res = await _client
               .delete(uri, headers: headers, body: body)
@@ -843,7 +848,8 @@ class DbAccountService {
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw DbAccountException('$what HTTP ${res.statusCode}', res.statusCode);
     }
-    return json.decode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+    return json.decode(utf8.decode(res.bodyBytes, allowMalformed: true))
+        as Map<String, dynamic>;
   }
 
   // --- Account data ---------------------------------------------------------
@@ -1153,9 +1159,236 @@ class DbAccountService {
   ) async {
     final url = '${DbAccountConstants.mobBase}/auftrag/$auftragsnummer'
         '/kundenwunsch/$kundenwunschId';
-    final res = await _send('GET', url, media: DbAccountConstants.auftragMedia);
+    final res = await _send('GET', url, media: DbAccountConstants.auftragMedia, bypassEtag: true);
     if (res.statusCode == 304) return null;
+    AppLog.log('TICKET-JSON-DUMP: ${res.body}', tag: 'db-account');
     return _decode(res, 'auftrag');
+  }
+
+  /// Fetch or request a ticket invoice PDF (Fahrkarten-Beleg) for [auftragsnummer].
+  ///
+  /// If DB already issued the invoice, returns [DbInvoiceResult.success] with PDF bytes.
+  /// If DB requires first-time invoice recipient confirmation, returns
+  /// [DbInvoiceResult.requiresConfirmation] with prefilled address data.
+  Future<DbInvoiceResult> fetchInvoice(String auftragsnummer) async {
+    final url =
+        '${DbAccountConstants.mobBase}/rechnungen/auftrag/$auftragsnummer';
+    try {
+      final res =
+          await _send('GET', url, media: DbAccountConstants.rechnungMedia);
+      AppLog.log(
+        'fetchInvoice $auftragsnummer -> ${res.statusCode} (ct=${res.headers['content-type']}) body=${res.body}',
+        tag: 'db-account',
+      );
+      if (res.statusCode == 200) {
+        final contentType = res.headers['content-type'] ?? '';
+        final bytes = res.bodyBytes;
+        if (contentType.contains('application/pdf') ||
+            (bytes.length >= 4 &&
+                bytes[0] == 0x25 && // '%'
+                bytes[1] == 0x50 && // 'P'
+                bytes[2] == 0x44 && // 'D'
+                bytes[3] == 0x46)) { // 'F'
+          return DbInvoiceResult.success(bytes);
+        }
+        // If JSON returned, check if invoice recipient address is valid and issued
+        final data = _decode(res, 'rechnung');
+        final address = DbInvoiceAddress.fromJson(data);
+        final b64Pdf = data['pdfDocument'] ??
+            data['pdf'] ??
+            data['belegPdf'] ??
+            data['rechnungPdf'] ??
+            data['pdfData'];
+
+        final ausgestellt = data['ausgestellt'] == true;
+        final erforderlich = data['rechnungsausstellungErforderlich'] == true;
+
+        if (ausgestellt && address.isValid && b64Pdf is String && b64Pdf.isNotEmpty) {
+          try {
+            return DbInvoiceResult.success(base64Decode(b64Pdf));
+          } catch (_) {}
+        }
+
+        if (erforderlich || !address.isValid) {
+          // Address is incomplete or invoice is not yet officially issued with address
+          DbInvoiceAddress prefilled = address;
+          try {
+            final p = await profile();
+            final profileAddr = DbInvoiceAddress.fromProfile(p);
+            prefilled = DbInvoiceAddress(
+              vorname: prefilled.vorname.isNotEmpty
+                  ? prefilled.vorname
+                  : profileAddr.vorname,
+              nachname: prefilled.nachname.isNotEmpty
+                  ? prefilled.nachname
+                  : profileAddr.nachname,
+              strasse: (prefilled.strasse != null && prefilled.strasse!.isNotEmpty)
+                  ? prefilled.strasse
+                  : profileAddr.strasse,
+              hausnummer: prefilled.hausnummer,
+              plz: (prefilled.plz != null && prefilled.plz!.isNotEmpty)
+                  ? prefilled.plz
+                  : profileAddr.plz,
+              ort: (prefilled.ort != null && prefilled.ort!.isNotEmpty)
+                  ? prefilled.ort
+                  : profileAddr.ort,
+              land: prefilled.land.isNotEmpty ? prefilled.land : profileAddr.land,
+            );
+          } catch (_) {}
+          return DbInvoiceResult.requiresConfirmation(prefilled);
+        }
+      } else if (res.statusCode == 404 || res.statusCode == 202) {
+        // Fall back to profile defaults for confirmation dialog
+        DbInvoiceAddress? profileAddr;
+        try {
+          final p = await profile();
+          profileAddr = DbInvoiceAddress.fromProfile(p);
+        } catch (_) {}
+        return DbInvoiceResult.requiresConfirmation(profileAddr);
+      }
+      return DbInvoiceResult.failure(
+        'Rechnung konnte nicht geladen werden (HTTP ${res.statusCode})',
+      );
+    } catch (e) {
+      AppLog.log('fetchInvoice failed: $e', tag: 'db-account');
+      return DbInvoiceResult.failure(e.toString());
+    }
+  }
+
+
+  /// Unconditionally fetches the invoice PDF for [auftragsnummer] via GET,
+  /// returning [DbInvoiceResult.success] with whatever PDF bytes are available.
+  /// Unlike [fetchInvoice] this never returns [requiresConfirmation] — it is
+  /// used as a fallback when we already know the invoice was issued (e.g. after
+  /// a 405 response to POST).
+  Future<DbInvoiceResult> _fetchInvoicePdf(String auftragsnummer) async {
+    final url =
+        '${DbAccountConstants.mobBase}/rechnungen/auftrag/$auftragsnummer';
+    try {
+      final res =
+          await _send('GET', url, media: DbAccountConstants.rechnungMedia);
+      AppLog.log(
+        '_fetchInvoicePdf $auftragsnummer -> ${res.statusCode}',
+        tag: 'db-account',
+      );
+      if (res.statusCode == 200) {
+        final bytes = res.bodyBytes;
+        final contentType = res.headers['content-type'] ?? '';
+        if (contentType.contains('application/pdf') ||
+            (bytes.length >= 4 &&
+                bytes[0] == 0x25 &&
+                bytes[1] == 0x50 &&
+                bytes[2] == 0x44 &&
+                bytes[3] == 0x46)) {
+          return DbInvoiceResult.success(bytes);
+        }
+        // JSON response — extract pdfDocument regardless of address validity
+        try {
+          final data = _decode(res, 'rechnung-pdf');
+          final b64Pdf = data['pdfDocument'] ??
+              data['pdf'] ??
+              data['belegPdf'] ??
+              data['rechnungPdf'] ??
+              data['pdfData'];
+          if (b64Pdf is String && b64Pdf.isNotEmpty) {
+            return DbInvoiceResult.success(base64Decode(b64Pdf));
+          }
+        } catch (_) {}
+      }
+      return DbInvoiceResult.failure(
+        'Rechnung konnte nicht geladen werden (HTTP ${res.statusCode})',
+      );
+    } catch (e) {
+      AppLog.log('_fetchInvoicePdf failed: $e', tag: 'db-account');
+      return DbInvoiceResult.failure(e.toString());
+    }
+  }
+  Future<void> debugInvoiceList() async {
+    final id = await _kontoId();
+    final url1 = '${DbAccountConstants.mobBase}/rechnungen/kundenprofil';
+    final url2 = '${DbAccountConstants.mobBase}/rechnungen/kundenprofil/$id';
+    
+    try {
+      final res1 = await _send('GET', url1, media: 'application/json');
+      AppLog.log('debugInvoiceList (no id) -> ${res1.statusCode} ${res1.body}', tag: 'db-account');
+    } catch (e) {
+      AppLog.log('debugInvoiceList (no id) failed: $e', tag: 'db-account');
+    }
+    
+    try {
+      final res2 = await _send('GET', url2, media: 'application/json');
+      AppLog.log('debugInvoiceList (with id) -> ${res2.statusCode} ${res2.body}', tag: 'db-account');
+    } catch (e) {
+      AppLog.log('debugInvoiceList (with id) failed: $e', tag: 'db-account');
+    }
+  }
+
+  Future<DbInvoiceResult> issueInvoice({
+    required String auftragsnummer,
+    required DbInvoiceAddress address,
+  }) async {
+    if (!address.isValid) {
+      return const DbInvoiceResult.failure(
+          'Bitte füllen Sie alle Pflichtfelder der Rechnungsadresse aus.');
+    }
+
+    final url =
+        '${DbAccountConstants.mobBase}/rechnungen/auftrag/$auftragsnummer';
+    try {
+      final res = await _send(
+        'POST',
+        url,
+        media: DbAccountConstants.rechnungMedia,
+        body: utf8.encode(json.encode(address.toJson())),
+      );
+      
+      AppLog.log(
+        'issueInvoice $auftragsnummer -> ${res.statusCode} (ct=${res.headers['content-type']}) body=${res.body}',
+        tag: 'db-account',
+      );
+
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        final contentType = res.headers['content-type'] ?? '';
+        final bytes = res.bodyBytes;
+        if (contentType.contains('application/pdf') ||
+            (bytes.length >= 4 &&
+                bytes[0] == 0x25 &&
+                bytes[1] == 0x50 &&
+                bytes[2] == 0x44 &&
+                bytes[3] == 0x46)) {
+          return DbInvoiceResult.success(bytes);
+        }
+        final data = _decode(res, 'issueInvoice');
+        final b64Pdf = data['pdfDocument'] ??
+            data['pdf'] ??
+            data['belegPdf'] ??
+            data['rechnungPdf'] ??
+            data['pdfData'];
+        if (b64Pdf is String && b64Pdf.isNotEmpty) {
+          try {
+            return DbInvoiceResult.success(base64Decode(b64Pdf));
+          } catch (_) {}
+        }
+        return _fetchInvoicePdf(auftragsnummer);
+      }
+      
+      if (res.statusCode == 405 ||
+          res.statusCode == 400 ||
+          res.statusCode == 409) {
+        AppLog.log(
+          'issueInvoice POST returned ${res.statusCode} (already issued), fetching PDF directly',
+          tag: 'db-account',
+        );
+        return _fetchInvoicePdf(auftragsnummer);
+      }
+      
+      return DbInvoiceResult.failure(
+        'Rechnungsausstellung fehlgeschlagen (HTTP ${res.statusCode})',
+      );
+    } catch (e) {
+      AppLog.log('issueInvoice failed: $e', tag: 'db-account');
+      return _fetchInvoicePdf(auftragsnummer);
+    }
   }
 
   // --- Saved trips ("Meine Reisen") -----------------------------------------
