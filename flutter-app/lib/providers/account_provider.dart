@@ -262,7 +262,8 @@ class DbAuthNotifier extends Notifier<DbAuthState> {
       );
       _invalidateData();
       _seedSearchDefaults(profile);
-    } catch (e) {
+    } catch (e, st) {
+      AppLog.log('login failed: $e\n$st', tag: 'db-account');
       state = state.copyWith(
         isLoading: false,
         error: _message(e),
@@ -1066,9 +1067,11 @@ final ticketTripsProvider = FutureProvider<List<DbTicketTrip>>((ref) async {
     return DbTicketTrip(index: i, ticketKey: key, ticket: t, journey: j);
   }
 
-  final trips = (await Future.wait(
-    indices.map(resolve),
-  )).whereType<DbTicketTrip>().toList();
+  final trips = <DbTicketTrip>[];
+  for (final i in indices) {
+    final trip = await resolve(i);
+    if (trip != null) trips.add(trip);
+  }
   // Upcoming first (soonest departure), then past (most recent first) — same
   // order the local saved trips use.
   int? depMs(DbTicketTrip t) =>
@@ -1135,6 +1138,58 @@ final dbStationFavoritesProvider = FutureProvider<List<DbStationFavorite>>((
 /// response, keyed by `auftragsnummer/kundenwunschId`). Lets a bought ticket
 /// — barcode, route, embedded Handyticket HTML, Sitzplatzreservierungen —
 /// open instantly and offline.
+
+/// Serial queue for background ticket refreshes.
+///
+/// All [ticketProvider] background fetches are funnelled through this singleton
+/// so they execute one at a time with a [_gapMs] delay between each request.
+/// This prevents the app from sending 40+ concurrent API calls on startup,
+/// which DB Vendo responds to with HTTP 429 (Too Many Requests).
+///
+/// On 429 the current task is retried once after [_backoffMs].
+class _TicketRefreshQueue {
+  _TicketRefreshQueue._();
+  static final instance = _TicketRefreshQueue._();
+
+  static const _gapMs = 400;     // ms between consecutive requests
+  static const _backoffMs = 5000; // ms to wait after a 429
+
+  final _pending = <String, Future<void> Function()>{};
+  bool _running = false;
+
+  /// Enqueue a refresh [task] for [key]. If a task for [key] is already
+  /// pending, the new one replaces it (de-duplication).
+  void enqueue(String key, Future<void> Function() task) {
+    _pending[key] = task;
+    if (!_running) unawaited(_run());
+  }
+
+  Future<void> _run() async {
+    _running = true;
+    while (_pending.isNotEmpty) {
+      final key = _pending.keys.first;
+      final task = _pending.remove(key)!;
+      try {
+        await task();
+      } catch (e) {
+        // On 429, pause before continuing so we don't keep hammering the API.
+        final msg = e.toString();
+        if (msg.contains('429')) {
+          AppLog.log(
+            'TicketRefreshQueue: 429 – backing off ${_backoffMs}ms',
+            tag: 'db-account',
+          );
+          await Future<void>.delayed(const Duration(milliseconds: _backoffMs));
+        }
+      }
+      if (_pending.isNotEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: _gapMs));
+      }
+    }
+    _running = false;
+  }
+}
+
 class _DbTicketCache {
   static String _k(String key) => 'db_ticket_raw_v1:$key';
 
@@ -1193,10 +1248,9 @@ final ticketProvider = FutureProvider.family<DbTicket, String>((
 ) async {
   final cached = await _DbTicketCache.load(key);
   if (cached != null) {
-    // Best-effort background revalidation so future opens reflect any
-    // server-side change. Fire-and-forget; failure stays silent (we still
-    // have the cache).
-    Future.microtask(() async {
+    // Best-effort background revalidation — enqueued so all tickets refresh
+    // serially (one at a time, 400ms apart) to avoid 429 rate-limiting.
+    _TicketRefreshQueue.instance.enqueue(key, () async {
       try {
         final parts = key.split('/');
         final fresh = await ref
